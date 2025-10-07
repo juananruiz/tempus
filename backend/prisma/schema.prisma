@@ -1,0 +1,240 @@
+// Tempus Time Tracking System - Database Schema
+// Reference: specs/001-desarrollo-de-una/data-model.md
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserRole {
+  EMPLOYEE
+  SUPERVISOR
+  ADMIN
+}
+
+enum TimeEntryType {
+  CLOCK_IN
+  CLOCK_OUT
+  BREAK_START
+  BREAK_END
+}
+
+enum EntryStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  AUTO_APPROVED
+}
+
+enum LeaveType {
+  VACATION
+  SICK_LEAVE
+  PERSONAL
+  UNPAID
+  BEREAVEMENT
+  JURY_DUTY
+}
+
+enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  ESCALATED
+}
+
+// ============================================================================
+// MODELS
+// ============================================================================
+
+// User model - Reference: data-model.md lines 28-52
+model User {
+  id                String    @id @default(cuid())
+  email             String    @unique
+  password_hash     String
+  first_name        String
+  last_name         String
+  role              UserRole  @default(EMPLOYEE)
+  employee_id       String?   @unique
+  department        String?
+  hire_date         DateTime?
+  is_active         Boolean   @default(true)
+  created_at        DateTime  @default(now())
+  updated_at        DateTime  @updatedAt
+
+  // Relations
+  time_entries      TimeEntry[]
+  leave_requests    LeaveRequest[]
+  supervised_users  SupervisorRelation[] @relation("Supervisor")
+  supervisors       SupervisorRelation[] @relation("Employee")
+  approvals_given   Approval[]           @relation("Approver")
+  audit_logs        AuditLog[]
+
+  @@index([email])
+  @@index([employee_id])
+  @@index([role])
+  @@index([is_active])
+  @@map("users")
+}
+
+// SupervisorRelation model - Manages hierarchical relationships
+model SupervisorRelation {
+  id            String   @id @default(cuid())
+  supervisor_id String
+  employee_id   String
+  effective_from DateTime @default(now())
+  effective_to   DateTime?
+  created_at    DateTime @default(now())
+
+  supervisor User @relation("Supervisor", fields: [supervisor_id], references: [id], onDelete: Cascade)
+  employee   User @relation("Employee", fields: [employee_id], references: [id], onDelete: Cascade)
+
+  @@unique([supervisor_id, employee_id, effective_from])
+  @@index([supervisor_id])
+  @@index([employee_id])
+  @@map("supervisor_relations")
+}
+
+// TimeEntry model - Reference: data-model.md lines 69-87
+model TimeEntry {
+  id              String        @id @default(cuid())
+  user_id         String
+  entry_type      TimeEntryType
+  timestamp       DateTime
+  ip_address      String?
+  user_agent      String?
+  location        Json?         // { lat, lng, accuracy }
+  notes           String?
+  status          EntryStatus   @default(PENDING)
+  validated_by    String?
+  validated_at    DateTime?
+  created_at      DateTime      @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, timestamp])
+  @@index([entry_type])
+  @@index([status])
+  @@index([timestamp])
+  @@map("time_entries")
+}
+
+// LeaveRequest model - Reference: data-model.md lines 88-108
+model LeaveRequest {
+  id              String      @id @default(cuid())
+  user_id         String
+  leave_type      LeaveType
+  start_date      DateTime
+  end_date        DateTime
+  hours_requested Float
+  reason          String?
+  status          LeaveStatus @default(PENDING)
+  attachments     Json?       // Array of file URLs
+  created_at      DateTime    @default(now())
+  updated_at      DateTime    @updatedAt
+
+  user            User             @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  approval_chain  ApprovalChain?
+
+  @@index([user_id, status])
+  @@index([start_date, end_date])
+  @@index([status])
+  @@map("leave_requests")
+}
+
+// ApprovalChain model - Reference: data-model.md lines 109-121
+// Manages the approval workflow with escalation
+model ApprovalChain {
+  id                String   @id @default(cuid())
+  leave_request_id  String   @unique
+  current_level     Int      @default(1)
+  max_level         Int      @default(3)
+  created_at        DateTime @default(now())
+  updated_at        DateTime @updatedAt
+
+  leave_request LeaveRequest @relation(fields: [leave_request_id], references: [id], onDelete: Cascade)
+  approvals     Approval[]
+
+  @@index([leave_request_id])
+  @@map("approval_chains")
+}
+
+// Approval model - Reference: data-model.md lines 123-142
+// Individual approval steps with 5-day escalation tracking
+model Approval {
+  id                 String         @id @default(cuid())
+  approval_chain_id  String
+  approver_id        String
+  level              Int            // 1, 2, or 3
+  status             ApprovalStatus @default(PENDING)
+  decision_notes     String?
+  decided_at         DateTime?
+  escalated_at       DateTime?      // Tracks 5-day escalation
+  created_at         DateTime       @default(now())
+
+  approval_chain ApprovalChain @relation(fields: [approval_chain_id], references: [id], onDelete: Cascade)
+  approver       User          @relation("Approver", fields: [approver_id], references: [id], onDelete: Cascade)
+
+  @@index([approval_chain_id, level])
+  @@index([approver_id, status])
+  @@index([created_at])
+  @@index([status, escalated_at])
+  @@map("approvals")
+}
+
+// WorkSchedule model - Reference: data-model.md lines 143-165
+// Defines working hours and holidays
+model WorkSchedule {
+  id              String   @id @default(cuid())
+  name            String
+  department      String?
+  days_of_week    Int[]    // [1,2,3,4,5] = Mon-Fri
+  start_time      String   // "09:00"
+  end_time        String   // "17:00"
+  break_duration  Int      // Minutes
+  is_default      Boolean  @default(false)
+  effective_from  DateTime @default(now())
+  effective_to    DateTime?
+  created_at      DateTime @default(now())
+
+  @@index([department])
+  @@index([is_default])
+  @@map("work_schedules")
+}
+
+// AuditLog model - Reference: data-model.md lines 166-183
+// Compliance and traceability
+model AuditLog {
+  id          String   @id @default(cuid())
+  user_id     String?
+  action      String
+  entity_type String
+  entity_id   String
+  old_values  Json?
+  new_values  Json?
+  ip_address  String?
+  user_agent  String?
+  timestamp   DateTime @default(now())
+
+  user User? @relation(fields: [user_id], references: [id], onDelete: SetNull)
+
+  @@index([entity_type, entity_id])
+  @@index([user_id])
+  @@index([timestamp])
+  @@index([action])
+  @@map("audit_logs")
+}
