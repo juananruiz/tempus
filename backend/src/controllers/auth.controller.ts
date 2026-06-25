@@ -13,6 +13,7 @@ import {
 } from '../models/schemas.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { JWT_EXPIRES_IN } from '../models/constants.js';
+import { ZodNever } from 'zod/v4';
 
 export const authController: FastifyPluginAsync = async (server) => {
   
